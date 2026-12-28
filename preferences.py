@@ -9,6 +9,17 @@ import webbrowser
 THEMES = ("Original (OG)", "Light", "Dark")
 ACCENTS = {"Blue": "#2563eb", "Purple": "#7845cb", "Teal": "#08786c", "Rose": "#be315d"}
 DEFAULTS = {"theme": THEMES[0], "accent": "Blue", "format": "jpg", "keep": False}
+
+
+def window_position(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        pos = data.get("settings_position")
+        if isinstance(pos, list) and len(pos) == 2 and all(type(v) is int for v in pos):
+            return pos
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
 SETTINGS = Path(os.getenv("APPDATA") or Path.home() / ".config") / "pConvert" / "settings.json"
 
 
@@ -118,6 +129,14 @@ def about(app, version, repo, releases):
 
 def settings(app, formats):
     win, body = dialog(app, "Settings", "Settings", "Preferences are saved on this device.")
+    win.update_idletasks()
+    pos = window_position(app.settings_path)
+    if pos is None:
+        x = app.root.winfo_rootx() + max(0, (app.root.winfo_width() - win.winfo_width()) // 2)
+        y = app.root.winfo_rooty() + max(0, (app.root.winfo_height() - win.winfo_height()) // 2)
+    else:
+        x, y = pos
+    win.geometry(f"+{x}+{y}")
     tabs = ttk.Notebook(body)
     tabs.pack(fill="x", pady=(0, 16))
     appearance, behavior = [ttk.Frame(tabs, padding=16) for _ in range(2)]
@@ -154,13 +173,14 @@ def settings(app, formats):
         for key, value in DEFAULTS.items():
             variables[key].set(value)
 
-    def save():
+    def save(close=False):
         values = {key: var.get() for key, var in variables.items()}
         path = app.settings_path
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps(values, indent=2), encoding="utf-8")
+            saved = {**values, "settings_position": [win.winfo_x(), win.winfo_y()]}
+            temp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
             temp.replace(path)
         except OSError:
             return messagebox.showerror("Settings", "Unable to save preferences.", parent=win)
@@ -168,10 +188,12 @@ def settings(app, formats):
             app.dropdown_var.set(values["format"])
             app._on_mode()
         app.prefs = values
-        win.destroy()
         apply_theme(app, values)
+        if close:
+            win.destroy()
 
     ttk.Button(body, text="Restore defaults", command=restore).pack(side="left")
-    ttk.Button(body, text="Save", command=save).pack(side="right")
-    ttk.Button(body, text="Cancel", command=win.destroy).pack(side="right", padx=8)
+    ttk.Button(body, text="Save & Close", command=lambda: save(True)).pack(side="right")
+    ttk.Button(body, text="Save", command=save).pack(side="right", padx=8)
+    ttk.Button(body, text="Close", command=win.destroy).pack(side="right", padx=8)
     return win
