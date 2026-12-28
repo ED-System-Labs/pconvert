@@ -2,11 +2,11 @@ name: Build pConvert for Windows
 
 on:
   push:
-    branches: [main]
+    branches: ['main']
   workflow_dispatch:
     inputs:
       draft:
-        description: Prepare an unpublished pre-release for this main commit
+        description: Create a draft release for the existing matching version tag
         type: boolean
         default: false
 
@@ -35,30 +35,30 @@ jobs:
           & "$env:CONDA\Scripts\conda.exe" create -y -p $prefix --override-channels -c conda-forge "libarchive=3.8.12=lgpl_heeb689f_0"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$prefix\Library\bin" >> $env:GITHUB_PATH
-          "ARCHIVE_BIN=$prefix\Library\bin" >> $env:GITHUB_ENV
+          "LIBARCHIVE=$prefix\Library\bin\archive.dll" >> $env:GITHUB_ENV
       - name: Read app version
         id: version
         run: |
           $version = python -c "from pConvert import APP_VERSION; print(APP_VERSION.lstrip('v'))"
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid app version' }
           "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Test source conversions and GUI
+      - name: Test source conversions, reader, preferences and GUI
         timeout-minutes: 4
         run: |
           "### Source tests" >> $env:GITHUB_STEP_SUMMARY
-          python windows_entry.py --self-test
+          python test_pconvert.py
       - name: Package a single Windows EXE
         run: |
           python -m PyInstaller --clean --noconfirm --onefile --windowed --disable-windowed-traceback --noupx `
             --name pconvert --distpath "dist/pconvert-${{ steps.version.outputs.version }}" `
-            --add-binary "$env:ARCHIVE_BIN\bsdtar.exe;." --add-binary "$env:ARCHIVE_BIN\archive.dll;." `
-            windows_entry.py
+            --collect-data docx --collect-data mammoth --collect-all imageio_ffmpeg `
+            --add-binary "$env:LIBARCHIVE;." pConvert.py
       - name: Test packaged conversions and GUI without installed engines
         timeout-minutes: 4
         run: |
           "### Packaged EXE tests" >> $env:GITHUB_STEP_SUMMARY
           $exe = (Get-Item "dist/pconvert-${{ steps.version.outputs.version }}/pconvert.exe").FullName
-          Remove-Item Env:ARCHIVE_BIN
+          Remove-Item Env:LIBARCHIVE
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $process = Start-Process $exe -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--self-test' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "EXE test failed ($($process.ExitCode))" }
@@ -89,10 +89,7 @@ jobs:
           "Verified $path" >> $env:GITHUB_STEP_SUMMARY
 
   draft:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.draft) ||
-       (github.event_name == 'push' && endsWith(github.event.head_commit.message, '[draft prerelease]')))
+    if: github.event_name == 'workflow_dispatch' && inputs.draft
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -101,39 +98,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pconvert-${{ needs.build.outputs.version }}
-      - name: Prepare a draft pre-release for the tested commit
+      - name: Verify tag and prepare unpublished release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          set -euo pipefail
-          repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA" || {
-            echo "main has changed since the build started"; exit 1;
-          }
-          tags=$(gh api "$repo/git/matching-refs/tags/$VERSION" --jq '.[].ref')
-          if grep -Fxq "refs/tags/$VERSION" <<< "$tags"; then
-            test "$(gh api "$repo/commits/refs/tags/$VERSION" --jq .sha)" = "$GITHUB_SHA" || {
-              echo "Existing version tag points to a different commit"; exit 1;
-            }
-          fi
-          releases=$(gh api --paginate "$repo/releases" --jq '.[].tag_name')
-          if grep -Fxq "$VERSION" <<< "$releases"; then
-            echo "A draft or release already exists for $VERSION"; exit 1
-          fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
+          test "$sha" = "$GITHUB_SHA" || { echo "Tag $VERSION must match the build commit"; exit 1; }
           zip -0 "pconvert-$VERSION.zip" "pconvert.exe"
           test "$(unzip -Z1 "pconvert-$VERSION.zip")" = "pconvert.exe"
-          unzip -t "pconvert-$VERSION.zip"
-          cat > notes.md <<'NOTES'
-          This Windows pre-release adds image format conversion, CBZ and CBR to PDF, and PDF page export alongside the original extension tool.
-
-          Download the attached ZIP, extract it and open **pconvert.exe**. No Python installation is needed.
-
-          **Testing notes**
-          - Keep **Create copy** selected while testing. **Replace original** deletes the input after the output has been saved. Existing output files are skipped.
-          - Large batches can make the window temporarily unresponsive.
-          - Use unencrypted comic archives. Some RAR compression methods may be unsupported.
-          NOTES
           gh release create "$VERSION" "pconvert-$VERSION.zip" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --draft --prerelease --latest=false \
-            --title "pConvert v$VERSION Pre-release" --notes-file notes.md
+            --draft --verify-tag --title "pConvert $VERSION" --generate-notes

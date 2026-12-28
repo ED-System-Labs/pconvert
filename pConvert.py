@@ -1,171 +1,60 @@
 import os
-import io
-import zipfile
-from contextlib import contextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import webbrowser
+from queue import Empty, Queue
+from threading import Thread
+import preferences
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinterdnd2 import DND_FILES, TkinterDnD
 
-
-@contextmanager
-def staged_output(source, destination, replace):
-    """Publish all outputs before removing the input. Never overwrite an existing file."""
-    destination = Path(destination).absolute()
-    with TemporaryDirectory(dir=destination.parent) as folder:
-        yield str(Path(folder) / destination.name)
-        staged = list(Path(folder).iterdir())
-        if not staged or any(not p.stat().st_size for p in staged):
-            raise ValueError("No output produced.")
-        published = []
-        try:
-            for item in staged:
-                target = destination.parent / item.name
-                if os.name == "nt":
-                    os.rename(item, target)  # Windows refuses an existing destination.
-                else:
-                    os.link(item, target)    # Same no-overwrite behavior on POSIX.
-                published.append(target)
-        except Exception:
-            for target in published:
-                target.unlink(missing_ok=True)
-            raise
-    if replace:
-        os.remove(source)
-
-
-def cbz_to_pdf(src_path, dst_path):
-    """CBZ (zip-based comic archive) -> PDF."""
-    try:
-        from PIL import Image
-        import img2pdf
-    except ImportError:
-        raise ImportError("pip install pillow img2pdf")
-
-    with zipfile.ZipFile(src_path, 'r') as z:
-        names = sorted(n for n in z.namelist()
-                       if n.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp')))
-        if not names:
-            raise ValueError("No images found inside archive.")
-        pages = []
-        for name in names:
-            data = z.read(name)
-            img = Image.open(io.BytesIO(data)).convert("RGB")
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG")
-            pages.append(buf.getvalue())
-
-    with open(dst_path, "wb") as f:
-        f.write(img2pdf.convert(pages))
-
-
-def cbr_to_pdf(src_path, dst_path):
-    """CBR (RAR-based comic archive) -> PDF. Needs rarfile + unrar binary."""
-    try:
-        from PIL import Image
-        import img2pdf
-    except ImportError:
-        raise ImportError("pip install pillow img2pdf")
-    try:
-        import rarfile
-    except ImportError:
-        raise ImportError("pip install rarfile  (also needs: conda install -c conda-forge unrar)")
-
-    try:
-        with rarfile.RarFile(src_path) as rf:
-            names = sorted(n for n in rf.namelist()
-                           if n.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp')))
-            if not names:
-                raise ValueError("No images found inside archive.")
-            pages = []
-            for name in names:
-                data = rf.read(name)
-                img = Image.open(io.BytesIO(data)).convert("RGB")
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG")
-                pages.append(buf.getvalue())
-    except rarfile.RarCannotExec:
-        raise RuntimeError("unrar tool not found — run: conda install -c conda-forge unrar")
-
-    with open(dst_path, "wb") as f:
-        f.write(img2pdf.convert(pages))
-
-
-def pdf_to_images(src_path, dst_root, fmt, ext):
-    """Render each page of a PDF to a real image file.
-    Single-page PDF -> one file named exactly dst_root.ext
-    Multi-page PDF  -> dst_root_p1.ext, dst_root_p2.ext, ...
-    Returns the list of file paths written.
-    """
-    try:
-        import fitz  # PyMuPDF
-    except ImportError:
-        raise ImportError("pip install pymupdf")
-
-    written = []
-    doc = fitz.open(src_path)
-    try:
-        page_count = len(doc)
-        for i, page in enumerate(doc):
-            pix = page.get_pixmap(dpi=200)
-            if page_count == 1:
-                out_path = f"{dst_root}.{ext}"
-            else:
-                out_path = f"{dst_root}_p{i + 1}.{ext}"
-            pix.save(out_path)
-            written.append(out_path)
-    finally:
-        doc.close()
-    return written
-
-
-CONVERTERS = {
-    ("cbz", "pdf"): cbz_to_pdf,
-    ("cbr", "pdf"): cbr_to_pdf,
-}
+BOOKS = (".cbz", ".cbr", ".pdf")
+IMAGES = ("jpg", "jpeg", "png", "bmp", "gif", "webp", "tiff", "tif", "ico")
 
 MODE_RENAME  = "Rename extension only"
 MODE_CHANGE  = "Change file format"
 MODE_CONVERT = "Convert (CBZ/CBR → PDF)"
 
-PRESET_EXTS = ["jpg", "png", "pdf", "Custom..."]
+PRESET_EXTS = ["jpg", "png", "pdf", "docx", "txt", "mp3", *IMAGES[2:], "Custom..."]
 
 # --- Right Hand Side Github, Updates, and About Content --- 
-APP_VERSION = "v0.2.7"
-GITHUB_REPO = "https://github.com/ED-System-Labs/pconvert"
+APP_VERSION = "v0.3.1"
+GITHUB_REPO = "https://github.com/ED-System-Labs/pConvert"
 GITHUB_RELEASES = GITHUB_REPO + "/releases"
-
-FMT_MAP = {
-    "jpg": "JPEG", "jpeg": "JPEG", "png": "PNG",
-    "bmp": "BMP", "gif": "GIF", "webp": "WEBP", "tiff": "TIFF"
-}
-
 
 class FileExtensionConverterApp:
     
-    def open_github(self):
-        webbrowser.open(GITHUB_REPO)
-        
-    def open_updates(self):
-        webbrowser.open(GITHUB_RELEASES)
     def show_about(self):
-         messagebox.showinfo(
-             "About",
-             (
-                 f"pConvert\n" 
-                 f"Version {APP_VERSION}\n\n"
-                 f"The Bulk File Extension Converter\n"
-                 "No automatic update checks\n\n"
-                 "Use 'Check Updates' to view releases"
-            )
-        )
-         
-    def __init__(self, root):
+        return preferences.about(self, APP_VERSION, GITHUB_REPO, GITHUB_RELEASES)
+
+    def show_settings(self):
+        return preferences.settings(self, PRESET_EXTS[:-1])
+
+    def drop_files(self, event):
+        self.add_paths(self.root.tk.splitlist(event.data))
+        return "copy"
+
+    def open_reader(self):
+        if self.busy:
+            return
+        from book_reader import ComicReaderApp
+        window = tk.Toplevel(self.root)
+        reader = ComicReaderApp(window)
+        reader.load_files([p for p in self.file_paths if p.lower().endswith(BOOKS)])
+        window.grab_set()
+        self.root.wait_window(window)
+
+    def __init__(self, root, settings_path=preferences.SETTINGS):
         self.root = root
+        self.settings_path = settings_path
+        self.prefs = preferences.load(settings_path, PRESET_EXTS[:-1])
+        self.native_theme = ttk.Style(root).theme_use()
+        self.native_bg = root.cget("background")
         self.root.title("pConvert: File Extension Converter")
-        self.root.geometry("700x540")
+        self.root.geometry("820x540")
         self.file_paths = []
+        self.busy = False
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.drop_target_register(DND_FILES)
+        root.dnd_bind("<<Drop>>", self.drop_files)
 
         # ---- Mode toggle ----
         mode_frame = ttk.LabelFrame(root, text="Mode", padding=8)
@@ -184,20 +73,18 @@ class FileExtensionConverterApp:
         ttk.Button(control_frame, text="Remove Selected", command=self.remove_selected).pack(side=tk.LEFT, padx=5)
         ttk.Button(control_frame, text="Clear List",      command=self.clear_files).pack(side=tk.LEFT, padx=5)
      
-        # --- Right-side utility buttons ---
-        utility_frame = ttk.Frame(root)
-        utility_frame.place(relx=0.985, y=20, anchor="ne")
-         
-        ttk.Button(utility_frame, text="Github", width=16, command=self.open_github).pack(pady=2)
-        ttk.Button(utility_frame, text="Check Updates", width=16, command=self.open_updates).pack(pady=2)
-        ttk.Button(utility_frame, text=f"About ({APP_VERSION})", width=16, command=self.show_about).pack(pady=2)    
-     
-        
+        ttk.Button(control_frame, text="Reader", command=self.open_reader).pack(side=tk.LEFT, padx=5)
+        utility_frame = ttk.Frame(control_frame)
+        utility_frame.pack(side=tk.RIGHT)
+
+        ttk.Button(utility_frame, text="Settings", command=self.show_settings).pack(side=tk.LEFT, padx=2)
+        ttk.Button(utility_frame, text="About", command=self.show_about).pack(side=tk.LEFT, padx=2)
+
         # ---- File list ----
         list_frame = ttk.Frame(root, padding=(10, 0))
         list_frame.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(list_frame, text="Files to convert:").pack(anchor="w")
+        ttk.Label(list_frame, text="Files to convert (drop files here):").pack(anchor="w")
         self.file_listbox = tk.Listbox(list_frame, selectmode=tk.EXTENDED)
         self.file_listbox.pack(fill=tk.BOTH, expand=True, pady=5)
 
@@ -214,7 +101,7 @@ class FileExtensionConverterApp:
         self.ext_label.grid(row=0, column=0, sticky="w")
 
         # Dropdown — shared by MODE_RENAME and MODE_CHANGE
-        self.dropdown_var = tk.StringVar(value="jpg")
+        self.dropdown_var = tk.StringVar(value=self.prefs["format"])
         self.dropdown = ttk.Combobox(bottom_frame, textvariable=self.dropdown_var,
                                      values=PRESET_EXTS, width=10, state="readonly")
         self.dropdown.bind("<<ComboboxSelected>>", self._on_dropdown)
@@ -224,7 +111,7 @@ class FileExtensionConverterApp:
         self.custom_entry = ttk.Entry(bottom_frame, textvariable=self.custom_var, width=10)
 
         # Locked pdf label — MODE_CONVERT
-        self.pdf_label = ttk.Label(bottom_frame, text="pdf", foreground="gray")
+        self.pdf_label = ttk.Label(bottom_frame, text="pdf", style="Hint.TLabel")
 
         # Action button always col 3
         self.action_btn = ttk.Button(bottom_frame, text="Convert / Rename", command=self.run)
@@ -253,18 +140,21 @@ class FileExtensionConverterApp:
                         command=self._on_convert_replace_change).pack(side=tk.LEFT)
 
         # Note label row 1 col 4
-        self.note_label = ttk.Label(bottom_frame, text="", foreground="gray")
-        self.note_label.grid(row=0, column=4, padx=(18, 0), sticky="w")
+        self.note_label = ttk.Label(bottom_frame, text="", style="Hint.TLabel")
+        self.note_label.grid(row=2, column=0, columnspan=5, sticky="w", pady=4)
 
         # Row 3: progress bar + status (hidden until a run starts)
         self.progress_frame = ttk.Frame(root, padding=(10, 0, 10, 10))
         self.progress_bar = ttk.Progressbar(self.progress_frame, orient="horizontal",
                                             mode="determinate", length=400)
         self.progress_bar.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.progress_status = ttk.Label(self.progress_frame, text="", width=28, anchor="w")
+        self.progress_status = ttk.Label(self.progress_frame, text="", width=34, anchor="w")
         self.progress_status.pack(side=tk.LEFT, padx=(10, 0))
         # not packed yet — shown only during a run
 
+        self.native_list = {k: self.file_listbox.cget(k) for k in
+                            ("background", "foreground", "selectbackground", "selectforeground", "highlightbackground")}
+        preferences.apply_theme(self, self.prefs)
         self._on_mode()
 
     # ------------------------------------------------------------------
@@ -313,7 +203,7 @@ class FileExtensionConverterApp:
     def _on_change_replace_change(self):
         if self.replace_var.get() == "replace":
             self.note_label.config(
-                text="Original file is overwritten with the new format.")
+                text="Deletes the source after successful conversion. Existing destinations are skipped.")
         else:
             self.note_label.config(
                 text="Saves a new file next to the original; original is kept.")
@@ -338,167 +228,113 @@ class FileExtensionConverterApp:
 
     # ------------------------------------------------------------------
     def add_files(self):
+        if self.busy:
+            return
         ftypes = ([("Comic archives", "*.cbz *.cbr"), ("All files", "*.*")]
                   if self.mode_var.get() == MODE_CONVERT
                   else [("All files", "*.*")])
         paths = filedialog.askopenfilenames(title="Select files", filetypes=ftypes)
+        self.add_paths(paths)
+
+    def add_paths(self, paths):
+        if self.busy:
+            return
+        known = set(self.file_paths)
         for p in paths:
-            if p not in self.file_paths:
+            if os.path.isfile(p) and p not in known:
+                known.add(p)
                 self.file_paths.append(p)
                 self.file_listbox.insert(tk.END, os.path.basename(p))
 
     def remove_selected(self):
+        if self.busy:
+            return
         for i in reversed(self.file_listbox.curselection()):
             self.file_listbox.delete(i)
             del self.file_paths[i]
 
     def clear_files(self):
+        if self.busy:
+            return
         self.file_listbox.delete(0, tk.END)
         self.file_paths.clear()
 
     # ------------------------------------------------------------------
-    def _progress_start(self, total):
-        self.progress_frame.pack(fill=tk.X, before=None)
-        self.progress_bar.config(maximum=total, value=0)
-        self.progress_status.config(text=f"Starting… (0/{total})")
-        self.action_btn.config(state="disabled")
-        self.root.update_idletasks()
-
-    def _progress_update(self, current, total, filename):
-        self.progress_bar.config(value=current)
-        self.progress_status.config(text=f"{filename}  ({current}/{total})")
-        self.root.update_idletasks()
-
-    def _progress_end(self):
-        self.progress_frame.pack_forget()
-        self.action_btn.config(state="normal")
-
-    # ------------------------------------------------------------------
-    def run(self):
-        mode = self.mode_var.get()
-        if mode == MODE_CONVERT:
-            self._run_conversion()
-        elif mode == MODE_CHANGE:
-            self._run_change()
+    def close(self):
+        if self.busy:
+            messagebox.showinfo("Working", "Please wait for the current batch to finish.")
         else:
-            self._run_rename()
+            self.root.destroy()
 
-    def _run_conversion(self):
+    def run(self):
+        if self.busy:
+            return
         if not self.file_paths:
-            messagebox.showwarning("No files", "Please add some files first.")
-            return
-        replace = self.convert_replace_var.get() == "replace"
-        total = len(self.file_paths)
-        self._progress_start(total)
-
-        ok, fail = 0, []
-        for i, path in enumerate(self.file_paths, start=1):
-            self._progress_update(i, total, os.path.basename(path))
-            src_ext = os.path.splitext(path)[1].lstrip(".").lower()
-            dst_path = os.path.splitext(path)[0] + ".pdf"
-            fn = CONVERTERS.get((src_ext, "pdf"))
-            if fn is None:
-                fail.append(f"{os.path.basename(path)}: no converter for .{src_ext} → .pdf")
-                continue
-            if os.path.exists(dst_path):
-                fail.append(f"Already exists: {os.path.basename(dst_path)}")
-                continue
-            try:
-                with staged_output(path, dst_path, replace) as staged:
-                    fn(path, staged)
-                ok += 1
-            except Exception as e:
-                fail.append(f"{os.path.basename(path)}: {e}")
-
-        self._progress_end()
-        msg = f"Done!\nConverted {ok} file(s)."
-        if fail:
-            msg += "\n\nIssues:\n" + "\n".join(fail[:10])
-        messagebox.showinfo("Results", msg)
-        self.clear_files()
-
-    def _run_change(self):
-        if not self.file_paths:
-            messagebox.showwarning("No files", "Please add some files first.")
-            return
-        ext = self._get_target_ext()
-        if not ext.isalnum():
-            messagebox.showerror("Invalid extension", "Use letters and numbers only.")
-            return
-        try:
-            from PIL import Image
-        except ImportError:
-            messagebox.showerror("Missing package", "pip install pillow")
-            return
-
-        fmt = FMT_MAP.get(ext.lower(), ext.upper())
-        replace = self.replace_var.get() == "replace"
-        ok, fail = 0, []
-        total = len(self.file_paths)
-        self._progress_start(total)
-
-        for i, path in enumerate(self.file_paths, start=1):
-            self._progress_update(i, total, os.path.basename(path))
-            src_ext = os.path.splitext(path)[1].lstrip(".").lower()
-            root_p = os.path.splitext(path)[0]
-            dst_path = root_p + "." + ext
-
-            if src_ext == ext.lower():
-                fail.append(f"{os.path.basename(path)}: already a .{ext} file, nothing to do")
-                continue
-            try:
-                with staged_output(path, dst_path, replace) as staged:
-                    if src_ext == "pdf":
-                        pdf_to_images(path, os.path.splitext(staged)[0], fmt, ext)
-                    else:
-                        with Image.open(path) as img:
-                            if fmt == "JPEG" and img.mode in ("RGBA", "P"):
-                                img = img.convert("RGB")
-                            img.save(staged, format=fmt)
-                ok += 1
-            except Exception as e:
-                fail.append(f"{os.path.basename(path)}: {e}")
-
-        self._progress_end()
-        msg = f"Done!\nConverted {ok} file(s)."
-        if fail:
-            msg += "\n\nIssues:\n" + "\n".join(fail[:10])
-        messagebox.showinfo("Results", msg)
-        self.clear_files()
-
-    def _run_rename(self):
-        if not self.file_paths:
-            messagebox.showwarning("No files", "Please add some files first.")
-            return
+            return messagebox.showwarning("No files", "Please add some files first.")
+        mode = self.mode_var.get()
         ext = self._get_target_ext()
         if not ext:
-            messagebox.showerror("Invalid extension", "Please enter a valid extension.")
+            return messagebox.showerror("Invalid extension", "Please enter a target extension.")
+        rename = mode == MODE_RENAME
+        choice = self.convert_replace_var if mode == MODE_CONVERT else self.replace_var
+        replace = not rename and choice.get() == "replace"
+        if replace and not messagebox.askyesno("Replace originals?",
+                "Successful conversions delete the original files. Some formats lose detail, "
+                "formatting or animation. Continue?"):
             return
-        converted, skipped, errors = 0, 0, []
-        for path in self.file_paths:
-            root_p, current_ext = os.path.splitext(path)
-            if current_ext:
-                skipped += 1
-                continue
-            new_path = f"{root_p}.{ext}"
-            if os.path.exists(new_path):
-                errors.append(f"Already exists: {os.path.basename(new_path)}")
-                continue
+
+        paths = tuple(self.file_paths)
+        events = Queue()
+        self.busy = True
+        self.action_btn.config(state="disabled")
+        self.progress_frame.pack(fill=tk.X)
+        self.progress_bar.config(mode="determinate", maximum=len(paths), value=0)
+
+        def worker():
+            from formats import convert
+            failures = []
+            for i, path in enumerate(paths):
+                name = os.path.basename(path)
+                events.put((i, len(paths), name))
+                try:
+                    convert(path, ext, replace, rename)
+                except Exception as error:
+                    failures.append((path, f"{name}: {error}"))
+                events.put((i + 1, len(paths), name))
+            events.put(failures)
+
+        def poll():
             try:
-                os.rename(path, new_path)
-                converted += 1
-            except OSError as e:
-                errors.append(f"{os.path.basename(path)}: {e}")
-        msg = f"Done!\nRenamed {converted} file(s)."
-        if skipped:
-            msg += f"\nSkipped {skipped} file(s) that already had an extension."
-        if errors:
-            msg += "\n\nIssues:\n" + "\n".join(errors[:10])
-        messagebox.showinfo("Results", msg)
-        self.clear_files()
+                while True:
+                    event = events.get_nowait()
+                    if isinstance(event, list):
+                        break
+                    completed, total, name = event
+                    self.progress_bar.config(value=completed)
+                    self.progress_status.config(text=f"{completed}/{total} done   {name}")
+            except Empty:
+                self.root.after(50, poll)
+                return
+            self.progress_frame.pack_forget()
+            self.action_btn.config(state="normal")
+            self.busy = False
+            self.clear_files()
+            self.add_paths(paths if self.prefs["keep"] else (path for path, _ in event))
+            msg = f"Completed {len(paths) - len(event)} of {len(paths)}."
+            if event:
+                msg += "\n\n" + "\n".join(error for _, error in event[:10])
+            messagebox.showinfo("Results", msg)
+
+        Thread(target=worker, daemon=True).start()
+        poll()
 
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = FileExtensionConverterApp(root)
-    root.mainloop()
+    import sys
+    if sys.argv[1:] == ["--self-test"]:
+        from test_pconvert import smoke
+        smoke()
+    else:
+        root = TkinterDnD.Tk()
+        app = FileExtensionConverterApp(root)
+        root.mainloop()
