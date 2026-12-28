@@ -6,8 +6,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from book_reader import ComicReaderApp
-from formats import BOOKS, IMAGES, convert
+BOOKS = (".cbz", ".cbr", ".pdf")
+IMAGES = ("jpg", "jpeg", "png", "bmp", "gif", "webp", "tiff", "tif", "ico")
 
 MODE_RENAME  = "Rename extension only"
 MODE_CHANGE  = "Change file format"
@@ -35,6 +35,7 @@ class FileExtensionConverterApp:
     def open_reader(self):
         if self.busy:
             return
+        from book_reader import ComicReaderApp
         window = tk.Toplevel(self.root)
         reader = ComicReaderApp(window)
         reader.load_files([p for p in self.file_paths if p.lower().endswith(BOOKS)])
@@ -238,8 +239,10 @@ class FileExtensionConverterApp:
     def add_paths(self, paths):
         if self.busy:
             return
+        known = set(self.file_paths)
         for p in paths:
-            if os.path.isfile(p) and p not in self.file_paths:
+            if os.path.isfile(p) and p not in known:
+                known.add(p)
                 self.file_paths.append(p)
                 self.file_listbox.insert(tk.END, os.path.basename(p))
 
@@ -285,18 +288,19 @@ class FileExtensionConverterApp:
         self.busy = True
         self.action_btn.config(state="disabled")
         self.progress_frame.pack(fill=tk.X)
-        self.progress_bar.config(mode="indeterminate")
-        self.progress_bar.start(15)
+        self.progress_bar.config(mode="determinate", maximum=len(paths), value=0)
 
         def worker():
+            from formats import convert
             failures = []
             for i, path in enumerate(paths):
                 name = os.path.basename(path)
-                events.put(f"{i}/{len(paths)} done   {name}")
+                events.put((i, len(paths), name))
                 try:
                     convert(path, ext, replace, rename)
                 except Exception as error:
                     failures.append((path, f"{name}: {error}"))
+                events.put((i + 1, len(paths), name))
             events.put(failures)
 
         def poll():
@@ -305,11 +309,12 @@ class FileExtensionConverterApp:
                     event = events.get_nowait()
                     if isinstance(event, list):
                         break
-                    self.progress_status.config(text=event)
+                    completed, total, name = event
+                    self.progress_bar.config(value=completed)
+                    self.progress_status.config(text=f"{completed}/{total} done   {name}")
             except Empty:
                 self.root.after(50, poll)
                 return
-            self.progress_bar.stop()
             self.progress_frame.pack_forget()
             self.action_btn.config(state="normal")
             self.busy = False
@@ -320,7 +325,7 @@ class FileExtensionConverterApp:
                 msg += "\n\n" + "\n".join(error for _, error in event[:10])
             messagebox.showinfo("Results", msg)
 
-        Thread(target=worker).start()
+        Thread(target=worker, daemon=True).start()
         poll()
 
 
