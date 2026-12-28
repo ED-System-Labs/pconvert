@@ -2,8 +2,6 @@
 
 **pConvert** is a lightweight, offline Windows desktop utility for renaming extensionless files, converting supported file formats, and reading comics and PDF documents. Files are processed locally rather than uploaded to an online converter.
 
-**Current experimental version:** v0.3.1 (`0.3` branch). The latest published release may be older until this version is released and merged into `main`.
-
 ## Download and run
 
 1. Open [Releases](https://github.com/ED-System-Labs/pconvert/releases) for published downloads, or [Actions](https://github.com/ED-System-Labs/pconvert/actions) for experimental builds.
