@@ -68,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pconvert-${{ steps.version.outputs.version }}
-          path: dist/
+          path: dist/pconvert-${{ steps.version.outputs.version }}/pconvert.exe
           if-no-files-found: error
           compression-level: 0
 
@@ -76,14 +76,14 @@ jobs:
         with:
           name: pconvert-${{ steps.version.outputs.version }}
           path: verify
-      - name: Verify extracted folder, executable name and contents
+      - name: Verify artifact root and executable integrity
         run: |
           $files = @(Get-ChildItem verify -Recurse -File -Force)
-          $path = "pconvert-${{ steps.version.outputs.version }}/pconvert.exe"
+          $path = "pconvert.exe"
           if ($files.Count -ne 1 -or (Resolve-Path -Relative $files[0].FullName).Replace('\','/') -cne "./verify/$path") {
             throw "Expected only $path in the artifact"
           }
-          if ((Get-FileHash "dist/$path").Hash -ne (Get-FileHash "verify/$path").Hash) {
+          if ((Get-FileHash "dist/pconvert-${{ steps.version.outputs.version }}/$path").Hash -ne (Get-FileHash "verify/$path").Hash) {
             throw "Downloaded EXE does not match the tested build"
           }
           "Verified $path" >> $env:GITHUB_STEP_SUMMARY
@@ -105,6 +105,7 @@ jobs:
         run: |
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
           test "$sha" = "$GITHUB_SHA" || { echo "Tag $VERSION must match the build commit"; exit 1; }
-          zip -0 "pconvert-$VERSION.zip" "pconvert-$VERSION/pconvert.exe"
+          zip -0 "pconvert-$VERSION.zip" "pconvert.exe"
+          test "$(unzip -Z1 "pconvert-$VERSION.zip")" = "pconvert.exe"
           gh release create "$VERSION" "pconvert-$VERSION.zip" --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --title "pConvert $VERSION" --generate-notes
