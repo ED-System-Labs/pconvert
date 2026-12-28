@@ -68,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pconvert-${{ steps.version.outputs.version }}
-          path: dist/
+          path: dist/pconvert-${{ steps.version.outputs.version }}/pconvert.exe
           if-no-files-found: error
           compression-level: 0
 
@@ -76,14 +76,14 @@ jobs:
         with:
           name: pconvert-${{ steps.version.outputs.version }}
           path: verify
-      - name: Verify extracted folder, executable name and contents
+      - name: Verify artifact root and executable integrity
         run: |
           $files = @(Get-ChildItem verify -Recurse -File -Force)
-          $path = "pconvert-${{ steps.version.outputs.version }}/pconvert.exe"
+          $path = "pconvert.exe"
           if ($files.Count -ne 1 -or (Resolve-Path -Relative $files[0].FullName).Replace('\','/') -cne "./verify/$path") {
             throw "Expected only $path in the artifact"
           }
-          if ((Get-FileHash "dist/$path").Hash -ne (Get-FileHash "verify/$path").Hash) {
+          if ((Get-FileHash "dist/pconvert-${{ steps.version.outputs.version }}/$path").Hash -ne (Get-FileHash "verify/$path").Hash) {
             throw "Downloaded EXE does not match the tested build"
           }
           "Verified $path" >> $env:GITHUB_STEP_SUMMARY
@@ -121,7 +121,8 @@ jobs:
           if grep -Fxq "$VERSION" <<< "$releases"; then
             echo "A draft or release already exists for $VERSION"; exit 1
           fi
-          zip -0 "pconvert-$VERSION.zip" "pconvert-$VERSION/pconvert.exe"
+          zip -0 "pconvert-$VERSION.zip" "pconvert.exe"
+          test "$(unzip -Z1 "pconvert-$VERSION.zip")" = "pconvert.exe"
           unzip -t "pconvert-$VERSION.zip"
           cat > notes.md <<'NOTES'
           This Windows pre-release adds image format conversion, CBZ and CBR to PDF, and PDF page export alongside the original extension tool.
