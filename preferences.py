@@ -129,14 +129,6 @@ def about(app, version, repo, releases):
 
 def settings(app, formats):
     win, body = dialog(app, "Settings", "Settings", "Preferences are saved on this device.")
-    win.update_idletasks()
-    pos = window_position(app.settings_path)
-    if pos is None:
-        x = app.root.winfo_rootx() + max(0, (app.root.winfo_width() - win.winfo_width()) // 2)
-        y = app.root.winfo_rooty() + max(0, (app.root.winfo_height() - win.winfo_height()) // 2)
-    else:
-        x, y = pos
-    win.geometry(f"+{x}+{y}")
     tabs = ttk.Notebook(body)
     tabs.pack(fill="x", pady=(0, 16))
     appearance, behavior = [ttk.Frame(tabs, padding=16) for _ in range(2)]
@@ -196,4 +188,12 @@ def settings(app, formats):
     ttk.Button(body, text="Save & Close", command=lambda: save(True)).pack(side="right")
     ttk.Button(body, text="Save", command=save).pack(side="right", padx=8)
     ttk.Button(body, text="Close", command=win.destroy).pack(side="right", padx=8)
+    win.update_idletasks()
+    pos = window_position(app.settings_path)
+    if pos is None:
+        x = app.root.winfo_rootx() + max(0, (app.root.winfo_width() - win.winfo_width()) // 2)
+        y = app.root.winfo_rooty() + max(0, (app.root.winfo_height() - win.winfo_height()) // 2)
+    else:
+        x, y = pos
+    win.geometry(f"+{x}+{y}")
     return win
