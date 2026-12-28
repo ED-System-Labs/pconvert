@@ -184,10 +184,30 @@ def settings(app, formats):
         if close:
             win.destroy()
 
+    def close_settings():
+        path = app.settings_path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(saved, dict):
+                    saved = app.prefs.copy()
+            except (OSError, ValueError):
+                saved = app.prefs.copy()
+            saved["settings_position"] = [win.winfo_x(), win.winfo_y()]
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+            temp.replace(path)
+        except OSError:
+            pass
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", close_settings)
+    win.bind("<Escape>", lambda _: close_settings())
     ttk.Button(body, text="Restore defaults", command=restore).pack(side="left")
     ttk.Button(body, text="Save & Close", command=lambda: save(True)).pack(side="right")
     ttk.Button(body, text="Save", command=save).pack(side="right", padx=8)
-    ttk.Button(body, text="Close", command=win.destroy).pack(side="right", padx=8)
+    ttk.Button(body, text="Close", command=close_settings).pack(side="right", padx=8)
     win.update_idletasks()
     pos = window_position(app.settings_path)
     if pos is None:
