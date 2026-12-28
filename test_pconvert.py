@@ -78,9 +78,10 @@ def check_gui(d, image):
     from types import SimpleNamespace
     from unittest.mock import patch
     import preferences
-    from pConvert import (FileExtensionConverterApp, TkinterDnD, ComicReaderApp, tk, ttk,
+    from pConvert import (FileExtensionConverterApp, TkinterDnD, tk, ttk,
                           MODE_CHANGE, MODE_CONVERT, GITHUB_REPO, GITHUB_RELEASES)
     from tkinter import messagebox
+    from book_reader import ComicReaderApp
     root = TkinterDnD.Tk()
     errors = []
     root.report_callback_exception = lambda typ, value, tb: errors.append(value)
@@ -132,7 +133,7 @@ def check_gui(d, image):
         passed("About, both browser destinations and yes/no confirmation paths")
         window = dialog("Settings")
         click(window, "Dark")
-        click(window, "Cancel")
+        click(window, "Close")
         assert not config.exists() and app.prefs == preferences.DEFAULTS
         for theme, accent in zip(("Light", "Dark", "Light", "Dark"), preferences.ACCENTS):
             window = dialog("Settings")
@@ -145,6 +146,8 @@ def check_gui(d, image):
             if not app.prefs["keep"]:
                 click(window, "Keep successful source files in the list")
             click(window, "Save")
+            assert window.winfo_exists()
+            click(window, "Close")
             assert app.prefs == preferences.load(config, ["png"]) == {
                 "theme": theme, "accent": accent, "format": "png", "keep": True}
             assert app.dropdown_var.get() == "png"
@@ -189,7 +192,7 @@ def check_gui(d, image):
             click(root, "Clear List")
             window = dialog("Settings")
             click(window, "Restore defaults")
-            click(window, "Save")
+            click(window, "Save & Close")
             assert app.prefs == preferences.DEFAULTS and app.dropdown_var.get() == "jpg"
             assert ttk.Style(root).theme_use() == app.native_theme
             config.write_text("{bad json")
