@@ -1,9 +1,38 @@
 import os
 import io
 import zipfile
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+
+@contextmanager
+def staged_output(source, destination, replace):
+    """Publish all outputs before removing the input. Never overwrite an existing file."""
+    destination = Path(destination).absolute()
+    with TemporaryDirectory(dir=destination.parent) as folder:
+        yield str(Path(folder) / destination.name)
+        staged = list(Path(folder).iterdir())
+        if not staged or any(not p.stat().st_size for p in staged):
+            raise ValueError("No output produced.")
+        published = []
+        try:
+            for item in staged:
+                target = destination.parent / item.name
+                if os.name == "nt":
+                    os.rename(item, target)  # Windows refuses an existing destination.
+                else:
+                    os.link(item, target)    # Same no-overwrite behavior on POSIX.
+                published.append(target)
+        except Exception:
+            for target in published:
+                target.unlink(missing_ok=True)
+            raise
+    if replace:
+        os.remove(source)
 
 
 def cbz_to_pdf(src_path, dst_path):
@@ -104,7 +133,7 @@ PRESET_EXTS = ["jpg", "png", "pdf", "Custom..."]
 
 # --- Right Hand Side Github, Updates, and About Content --- 
 APP_VERSION = "v0.2.7"
-GITHUB_REPO = "https://github.com/ED-System-Labs/pConvert.git"
+GITHUB_REPO = "https://github.com/ED-System-Labs/pconvert"
 GITHUB_RELEASES = GITHUB_REPO + "/releases"
 
 FMT_MAP = {
@@ -371,13 +400,12 @@ class FileExtensionConverterApp:
             if fn is None:
                 fail.append(f"{os.path.basename(path)}: no converter for .{src_ext} → .pdf")
                 continue
-            if os.path.exists(dst_path) and not replace:
+            if os.path.exists(dst_path):
                 fail.append(f"Already exists: {os.path.basename(dst_path)}")
                 continue
             try:
-                fn(path, dst_path)
-                if replace:
-                    os.remove(path)
+                with staged_output(path, dst_path, replace) as staged:
+                    fn(path, staged)
                 ok += 1
             except Exception as e:
                 fail.append(f"{os.path.basename(path)}: {e}")
@@ -394,8 +422,8 @@ class FileExtensionConverterApp:
             messagebox.showwarning("No files", "Please add some files first.")
             return
         ext = self._get_target_ext()
-        if not ext:
-            messagebox.showerror("Invalid extension", "Please enter a target extension.")
+        if not ext.isalnum():
+            messagebox.showerror("Invalid extension", "Use letters and numbers only.")
             return
         try:
             from PIL import Image
@@ -415,51 +443,21 @@ class FileExtensionConverterApp:
             root_p = os.path.splitext(path)[0]
             dst_path = root_p + "." + ext
 
-            if src_ext == "pdf":
-                if ext.lower() == "pdf":
-                    fail.append(f"{os.path.basename(path)}: already a .pdf file, nothing to do")
-                    continue
-                try:
-                    pdf_to_images(path, root_p, fmt, ext)
-                    if replace:
-                        os.remove(path)
-                    ok += 1
-                except Exception as e:
-                    fail.append(f"{os.path.basename(path)}: {e}")
-                continue
-
             if src_ext == ext.lower():
                 fail.append(f"{os.path.basename(path)}: already a .{ext} file, nothing to do")
                 continue
-
-            if replace:
-                tmp_path = root_p + "._tmp_" + ext
-                try:
-                    img = Image.open(path)
-                    if fmt == "JPEG" and img.mode in ("RGBA", "P"):
-                        img = img.convert("RGB")
-                    img.save(tmp_path, format=fmt)
-                    img.close()
-                    os.remove(path)
-                    os.rename(tmp_path, dst_path)
-                    ok += 1
-                except Exception as e:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
-                    fail.append(f"{os.path.basename(path)}: {e}")
-            else:
-                if os.path.exists(dst_path):
-                    fail.append(f"Already exists: {os.path.basename(dst_path)}")
-                    continue
-                try:
-                    img = Image.open(path)
-                    if fmt == "JPEG" and img.mode in ("RGBA", "P"):
-                        img = img.convert("RGB")
-                    img.save(dst_path, format=fmt)
-                    img.close()
-                    ok += 1
-                except Exception as e:
-                    fail.append(f"{os.path.basename(path)}: {e}")
+            try:
+                with staged_output(path, dst_path, replace) as staged:
+                    if src_ext == "pdf":
+                        pdf_to_images(path, os.path.splitext(staged)[0], fmt, ext)
+                    else:
+                        with Image.open(path) as img:
+                            if fmt == "JPEG" and img.mode in ("RGBA", "P"):
+                                img = img.convert("RGB")
+                            img.save(staged, format=fmt)
+                ok += 1
+            except Exception as e:
+                fail.append(f"{os.path.basename(path)}: {e}")
 
         self._progress_end()
         msg = f"Done!\nConverted {ok} file(s)."

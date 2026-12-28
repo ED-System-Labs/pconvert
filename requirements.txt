@@ -1,0 +1,5 @@
+Pillow==12.2.0
+PyMuPDF==1.26.6
+img2pdf==0.6.3
+pikepdf==10.19.0
+rarfile==4.5
