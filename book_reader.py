@@ -1,12 +1,10 @@
-"""Notes: things todo and/or fix"""
-#This checks for cbz but we need to detect CBZ and CBZ files, fix this
-
-import zipfile
 import tkinter as tk
 from tkinter import filedialog, Listbox, END, Frame
 from PIL import Image, ImageTk
 import io
 import os
+from tkinter import messagebox
+from formats import archive_pages, page_image, pdf
 
 class ComicReaderApp:
     def __init__(self, root):
@@ -16,7 +14,7 @@ class ComicReaderApp:
         self.highlight_bg = "#555555" # selection/active highlight
         
         self.root = root
-        self.root.title("Python Comic Reader")
+        self.root.title("pConvert Reader")
         self.root.geometry("1000x700")
         self.root.configure(bg=self.dark_bg)
         
@@ -24,6 +22,8 @@ class ComicReaderApp:
         self.cbz_files = []
         self.current_comic_index = -1
         self.current_images = []
+        self.document = None
+        root.protocol("WM_DELETE_WINDOW", self.close)
         self.current_page_index = 0
         self.zoom = 1.0  # Zoom factor
         
@@ -32,7 +32,7 @@ class ComicReaderApp:
         self.list_frame.pack(side=tk.LEFT, fill=tk.Y)
         
         self.load_button = tk.Button(
-            self.list_frame, text="Load CBZ Files", command=self.load_cbz_files,
+            self.list_frame, text="Open books", command=self.load_cbz_files,
             bg=self.dark_bg, fg=self.dark_fg, activebackground=self.highlight_bg
         )
         self.load_button.pack(fill=tk.X, padx=5, pady=5)
@@ -115,7 +115,10 @@ class ComicReaderApp:
         self.photo = None
 
     def load_cbz_files(self):
-        files = filedialog.askopenfilenames(title="Select CBZ Files", filetypes=[("CBZ files", "*.cbz *.cbr")])
+        self.load_files(filedialog.askopenfilenames(parent=self.root, title="Select books",
+                        filetypes=[("Books", "*.cbz *.cbr *.pdf")]))
+
+    def load_files(self, files):
         if files:
             self.cbz_files = list(files)
             self.file_listbox.delete(0, END)
@@ -131,38 +134,50 @@ class ComicReaderApp:
             self.zoom = 1.0  # reset zoom when switching comics
             self.open_cbz(self.cbz_files[self.current_comic_index])
 
+    def close(self):
+        if self.document is not None:
+            self.document.close()
+        self.root.destroy()
+
     def open_cbz(self, filepath):
+        if self.document is not None:
+            self.document.close()
+        self.document = None
         self.current_images = []
+        self.canvas.delete("all")
         self.current_page_index = 0
-        
         try:
-            with zipfile.ZipFile(filepath, 'r') as cbz:
-                image_files = sorted(
-                    [f for f in cbz.namelist() if f.lower().endswith(('.png', '.jpg', '.jpeg', '.gif'))]
-                )
-                for image_file in image_files:
-                    data = cbz.read(image_file)
-                    image = Image.open(io.BytesIO(data))
-                    self.current_images.append(image)
-            if self.current_images:
-                self.show_page(0)
-                self.root.title(f"Viewing: {filepath}")
+            if filepath.lower().endswith(".pdf"):
+                self.document = pdf.open(filepath)
+                if self.document.needs_pass or not len(self.document):
+                    raise ValueError("This PDF is locked or empty.")
+                self.current_images = range(len(self.document))
             else:
-                print("No images found in this CBZ file.")
-        except Exception as e:
-            print("Error opening CBZ file:", e)
+                self.current_images = archive_pages(filepath)
+            self.root.title("Viewing " + os.path.basename(filepath))
+            self.show_page(0)
+        except Exception as error:
+            messagebox.showerror("Reader", str(error), parent=self.root)
 
     def show_page(self, page_index):
-        if self.current_images and 0 <= page_index < len(self.current_images):
+        if 0 <= page_index < len(self.current_images):
             self.current_page_index = page_index
             self.display_current_image()
 
     def display_current_image(self):
-        image = self.current_images[self.current_page_index]
+        if not self.current_images:
+            return
+        try:
+            page = self.current_images[self.current_page_index]
+            image = (page_image(self.document[page]) if self.document is not None
+                     else Image.open(io.BytesIO(page)))
+            image.load()
+        except Exception as error:
+            return messagebox.showerror("Reader", str(error), parent=self.root)
         # Calculate new dimensions based on zoom factor
-        new_width = int(image.width * self.zoom)
-        new_height = int(image.height * self.zoom)
-        resized = image.resize((new_width, new_height), Image.LANCZOS)
+        new_width = max(1, int(image.width * self.zoom))
+        new_height = max(1, int(image.height * self.zoom))
+        resized = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
         self.photo = ImageTk.PhotoImage(resized)
         
         # Clear canvas and update scroll region to image dimensions
@@ -194,11 +209,11 @@ class ComicReaderApp:
             self.display_current_image()
 
     def zoom_in(self):
-        self.zoom *= 1.25  # Increase zoom by 25%
+        self.zoom = min(3, self.zoom * 1.25)  # Increase zoom by 25%
         self.display_current_image()
 
     def zoom_out(self):
-        self.zoom /= 1.25  # Decrease zoom accordingly
+        self.zoom = max(0.1, self.zoom / 1.25)  # Decrease zoom accordingly
         self.display_current_image()
 
     def canvas_click(self, event):
