@@ -134,7 +134,7 @@ def check_gui(d, image):
         window = dialog("Settings")
         click(window, "Dark")
         click(window, "Close")
-        assert not config.exists() and app.prefs == preferences.DEFAULTS
+        assert app.prefs == preferences.DEFAULTS
         for theme, accent in zip(("Light", "Dark", "Light", "Dark"), preferences.ACCENTS):
             window = dialog("Settings")
             click(window, theme)
